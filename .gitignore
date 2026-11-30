@@ -1,0 +1,8 @@
+/aomic-id1000-t1/
+/preprocessed/
+/runs/
+/.idea/
+__pycache__/
+*.nii
+*.nii.gz
+/pretrain-*.log
