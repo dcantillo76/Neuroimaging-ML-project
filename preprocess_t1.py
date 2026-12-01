@@ -1,4 +1,4 @@
-"""Preprocess raw T1 scans for autoencoder.py. Accepts a flat scan folder or a raw BIDS dataset."""
+"""Preprocess raw T1 scans for models.py. Accepts a flat scan folder or a raw BIDS dataset."""
 
 import argparse
 import csv

@@ -14,7 +14,7 @@ _CHANNELS = (16, 32, 48, 64)
 _DEFAULT_SHAPE = (96, 112, 96)
 
 
-class T1Encoder(nn.Module):
+class Encoder(nn.Module):
 
     def __init__(self, input_shape=_DEFAULT_SHAPE, latent_dim: int = 128):
         super().__init__()
@@ -55,7 +55,7 @@ class ConvAutoencoder(nn.Module):
 
     def __init__(self, input_shape=_DEFAULT_SHAPE, latent_dim: int = 128):
         super().__init__()
-        self.encoder = T1Encoder(input_shape, latent_dim)
+        self.encoder = Encoder(input_shape, latent_dim)
         feature_count = prod(self.encoder.feature_shape)
         self.expand = nn.Linear(latent_dim, feature_count)
 
@@ -76,12 +76,12 @@ class ConvAutoencoder(nn.Module):
         return self.decoder(feature_map)
 
 
-class T1Classifier(nn.Module):
+class Classifier(nn.Module):
     """Four-class logits from an independently initialized, fine-tunable encoder."""
 
     def __init__(self, input_shape=_DEFAULT_SHAPE, latent_dim: int = 128, num_classes: int = 4):
         super().__init__()
-        self.encoder = T1Encoder(input_shape, latent_dim)
+        self.encoder = Encoder(input_shape, latent_dim)
         self.head = nn.Linear(latent_dim, num_classes)
 
     def forward(self, x: Tensor) -> Tensor:
