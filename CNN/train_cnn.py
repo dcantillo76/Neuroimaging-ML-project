@@ -3,26 +3,24 @@
 Supervised 3D CNN classifier for the UCLA CNP LA5c T1 MRI dataset.
 
 Architecture:
-    MRI volume -> Encoder -> 128-dimensional latent vector -> 4-class head
+    MRI volume -> Shared Encoder -> 128-dimensional latent vector
+    -> Four-class classifier
 
-The Encoder uses four Conv3D stages with channels 16, 32, 64, and 128.
-The ConvAutoencoder decoder is intentionally not included here because this
-file trains the supervised classification experiment.
-
-Expected processed MRI shape: (96, 112, 96)
+The Encoder and Classifier are imported directly from the project's
+root models.py. No duplicate architecture is defined here.
 """
 
-import copy
+import sys
 import random
 from pathlib import Path
-from math import prod
 
 import nibabel as nib
 import numpy as np
 import pandas as pd
 import torch
-from torch import nn, Tensor
+from torch import nn
 from torch.utils.data import Dataset, DataLoader
+
 from sklearn.model_selection import train_test_split
 from sklearn.metrics import (
     accuracy_score,
@@ -31,6 +29,16 @@ from sklearn.metrics import (
     confusion_matrix,
     f1_score,
 )
+
+
+# ---------------------------------------------------------------------
+# Shared model imports
+# ---------------------------------------------------------------------
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))
+
+from models import Encoder, Classifier
 
 
 # ---------------------------------------------------------------------
@@ -45,12 +53,6 @@ OUTPUT_DIR = PROJECT_DIR / "outputs"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 INPUT_SHAPE = (96, 112, 96)
-_DEFAULT_SHAPE = INPUT_SHAPE
-
-# Four downsampling stages: total stride = 2**4 = 16.
-# All channel counts are divisible by 8 for GroupNorm(8, channels).
-_CHANNELS = (16, 32, 64, 128)
-
 LATENT_DIM = 128
 NUM_CLASSES = 4
 
@@ -59,17 +61,35 @@ EPOCHS = 50
 LEARNING_RATE = 1e-4
 WEIGHT_DECAY = 1e-4
 EARLY_STOPPING_PATIENCE = 10
+
 RANDOM_SEED = 42
 NUM_WORKERS = 0
 
-DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+DEVICE = torch.device(
+    "cuda" if torch.cuda.is_available() else "cpu"
+)
+
+DIAGNOSIS_MAP = {
+    "CONTROL": 0,
+    "SCHZ": 1,
+    "BIPOLAR": 2,
+    "ADHD": 3,
+}
+
+CLASS_NAMES = [
+    name
+    for name, label in sorted(
+        DIAGNOSIS_MAP.items(),
+        key=lambda item: item[1],
+    )
+]
 
 
 # ---------------------------------------------------------------------
 # Reproducibility
 # ---------------------------------------------------------------------
 
-def set_seed(seed: int = RANDOM_SEED) -> None:
+def set_seed(seed=RANDOM_SEED):
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
@@ -81,31 +101,23 @@ def set_seed(seed: int = RANDOM_SEED) -> None:
 set_seed()
 
 print("Training device:", DEVICE, flush=True)
+
 if DEVICE.type == "cuda":
-    print("GPU:", torch.cuda.get_device_name(0), flush=True)
+    print(
+        "GPU:",
+        torch.cuda.get_device_name(0),
+        flush=True,
+    )
 
 
 # ---------------------------------------------------------------------
-# Diagnosis labels and dataset
+# Dataset
 # ---------------------------------------------------------------------
-
-DIAGNOSIS_MAP = {
-    "CONTROL": 0,
-    "SCHZ": 1,
-    "BIPOLAR": 2,
-    "ADHD": 3,
-}
-
-CLASS_NAMES = [
-    name
-    for name, label in sorted(DIAGNOSIS_MAP.items(), key=lambda item: item[1])
-]
-
 
 class MRIDataset(Dataset):
-    """Load preprocessed 3D T1 MRI volumes and their diagnosis labels."""
+    """Load preprocessed 3D MRI volumes and diagnosis labels."""
 
-    def __init__(self, dataframe: pd.DataFrame):
+    def __init__(self, dataframe):
         self.dataframe = dataframe.reset_index(drop=True)
 
     def __len__(self):
@@ -114,7 +126,10 @@ class MRIDataset(Dataset):
     def __getitem__(self, index):
         row = self.dataframe.iloc[index]
 
-        image = nib.load(str(row["image_path"])).get_fdata(dtype=np.float32)
+        image = nib.load(
+            str(row["image_path"])
+        ).get_fdata(dtype=np.float32)
+
         image = np.nan_to_num(
             image,
             nan=0.0,
@@ -124,73 +139,137 @@ class MRIDataset(Dataset):
 
         if image.shape != INPUT_SHAPE:
             raise ValueError(
-                f"Unexpected MRI shape for {row['participant_id']}: "
-                f"{image.shape}; expected {INPUT_SHAPE}"
+                f"Unexpected MRI shape for "
+                f"{row['participant_id']}: {image.shape}; "
+                f"expected {INPUT_SHAPE}"
             )
 
-        # Add the single input-channel dimension:
         # (D, H, W) -> (1, D, H, W)
         image = torch.from_numpy(image).unsqueeze(0)
-        label = torch.tensor(int(row["label"]), dtype=torch.long)
+
+        label = torch.tensor(
+            int(row["label"]),
+            dtype=torch.long,
+        )
 
         return image, label
 
 
-def load_participants() -> pd.DataFrame:
+# ---------------------------------------------------------------------
+# Load participants and diagnosis labels
+# ---------------------------------------------------------------------
+
+def load_participants():
+
     participants_file = DATA_DIR / "participants.tsv"
 
     if not participants_file.is_file():
         raise FileNotFoundError(
-            f"Could not find participants.tsv at {participants_file}"
+            f"Could not find participants.tsv at "
+            f"{participants_file}"
         )
 
-    participants = pd.read_csv(participants_file, sep="\t")
+    participants = pd.read_csv(
+        participants_file,
+        sep="\t",
+    )
 
-    required_columns = {"participant_id", "diagnosis"}
-    missing_columns = required_columns - set(participants.columns)
+    required_columns = {
+        "participant_id",
+        "diagnosis",
+    }
+
+    missing_columns = (
+        required_columns - set(participants.columns)
+    )
+
     if missing_columns:
         raise ValueError(
-            f"participants.tsv is missing required columns: {missing_columns}"
+            f"participants.tsv is missing columns: "
+            f"{missing_columns}"
         )
 
-    participants["image_path"] = participants["participant_id"].apply(
-        lambda participant_id: (
-            PROCESSED_DIR / str(participant_id) / "t1.nii.gz"
+    participants["image_path"] = (
+        participants["participant_id"].apply(
+            lambda participant_id: (
+                PROCESSED_DIR
+                / str(participant_id)
+                / "t1.nii.gz"
+            )
         )
     )
 
     participants = participants[
-        participants["image_path"].apply(lambda path: path.is_file())
+        participants["image_path"].apply(
+            lambda path: path.is_file()
+        )
     ].dropna(subset=["diagnosis"]).copy()
 
     participants["diagnosis"] = (
-        participants["diagnosis"].astype(str).str.strip().str.upper()
+        participants["diagnosis"]
+        .astype(str)
+        .str.strip()
+        .str.upper()
     )
 
-    print("\nAvailable diagnoses among participants with processed scans:")
-    print(participants["diagnosis"].value_counts(), flush=True)
+    print(
+        "\nAvailable diagnoses among participants "
+        "with processed scans:"
+    )
+
+    print(
+        participants["diagnosis"].value_counts(),
+        flush=True,
+    )
 
     participants = participants[
-        participants["diagnosis"].isin(DIAGNOSIS_MAP)
+        participants["diagnosis"].isin(
+            DIAGNOSIS_MAP
+        )
     ].copy()
 
-    participants["label"] = participants["diagnosis"].map(DIAGNOSIS_MAP)
+    participants["label"] = (
+        participants["diagnosis"].map(
+            DIAGNOSIS_MAP
+        )
+    )
 
-    observed_labels = set(participants["label"].unique())
+    if participants.empty:
+        raise ValueError(
+            "No usable MRI scans were found."
+        )
+
+    observed_labels = set(
+        participants["label"].unique()
+    )
+
     expected_labels = set(range(NUM_CLASSES))
 
     if observed_labels != expected_labels:
-        raise ValueError(
-            "The usable dataset does not contain all four diagnosis classes. "
-            f"Observed labels: {observed_labels}; expected: {expected_labels}"
+        missing_labels = (
+            expected_labels - observed_labels
         )
 
-    if participants.empty:
-        raise ValueError("No usable MRI scans were found.")
+        missing_names = [
+            CLASS_NAMES[label]
+            for label in missing_labels
+        ]
 
-    print("\nUsable MRI scans:", len(participants), flush=True)
+        raise ValueError(
+            f"Missing diagnosis classes: {missing_names}"
+        )
+
+    print(
+        "\nUsable MRI scans:",
+        len(participants),
+        flush=True,
+    )
+
     print("Usable diagnosis counts:")
-    print(participants["diagnosis"].value_counts(), flush=True)
+    print(
+        participants["diagnosis"].value_counts(),
+        flush=True,
+    )
 
     return participants
 
@@ -199,7 +278,8 @@ def load_participants() -> pd.DataFrame:
 # Stratified train / validation / test split
 # ---------------------------------------------------------------------
 
-def create_data_loaders(participants: pd.DataFrame):
+def create_data_loaders(participants):
+
     train_data, temp_data = train_test_split(
         participants,
         test_size=0.30,
@@ -243,147 +323,62 @@ def create_data_loaders(participants: pd.DataFrame):
     print("Validation:", len(val_data))
     print("Test:", len(test_data), flush=True)
 
-    return train_data, train_loader, val_loader, test_loader
+    return (
+        train_data,
+        train_loader,
+        val_loader,
+        test_loader,
+    )
 
 
 # ---------------------------------------------------------------------
-# Encoder + classifier architecture
+# Class weighting
 # ---------------------------------------------------------------------
 
-class Encoder(nn.Module):
-    """
-    Convert a 3D MRI volume into a fixed-size latent representation.
-
-    Input:
-        (batch, 1, 96, 112, 96)
-
-    Convolutional feature map:
-        (batch, 128, 6, 7, 6)
-
-    Latent representation:
-        (batch, 128)
-    """
-
-    def __init__(
-        self,
-        input_shape=_DEFAULT_SHAPE,
-        latent_dim: int = LATENT_DIM,
-    ):
-        super().__init__()
-
-        self.input_shape = tuple(input_shape)
-        stride = 2 ** len(_CHANNELS)
-
-        if len(self.input_shape) != 3 or any(
-            not isinstance(n, int) or n <= 0 or n % stride
-            for n in self.input_shape
-        ):
-            raise ValueError(
-                "input_shape must contain three positive multiples "
-                f"of {stride}; received {self.input_shape}"
-            )
-
-        if latent_dim < 1:
-            raise ValueError("latent_dim must be positive")
-
-        self.latent_dim = latent_dim
-        self.feature_shape = (
-            _CHANNELS[-1],
-            *(n // stride for n in self.input_shape),
-        )
-
-        layers = []
-        in_channels = 1
-
-        for out_channels in _CHANNELS:
-            layers.extend(
-                [
-                    nn.Conv3d(
-                        in_channels,
-                        out_channels,
-                        kernel_size=3,
-                        stride=2,
-                        padding=1,
-                        bias=False,
-                    ),
-                    nn.GroupNorm(8, out_channels),
-                    nn.SiLU(),
-                ]
-            )
-            in_channels = out_channels
-
-        self.features = nn.Sequential(*layers)
-        self.projection = nn.Linear(
-            prod(self.feature_shape),
-            latent_dim,
-        )
-
-    def flattened_features(self, x: Tensor) -> Tensor:
-        expected_shape = (1, *self.input_shape)
-
-        if x.ndim != 5 or tuple(x.shape[1:]) != expected_shape:
-            raise ValueError(
-                f"Expected input shape (batch, {expected_shape}), "
-                f"received {tuple(x.shape)}"
-            )
-
-        return self.features(x).flatten(start_dim=1)
-
-    def forward(self, x: Tensor) -> Tensor:
-        return self.projection(self.flattened_features(x))
-
-
-class Classifier(nn.Module):
-    """
-    Four-class classifier using an independently initialized,
-    fine-tunable Encoder.
-    """
-
-    def __init__(
-        self,
-        input_shape=_DEFAULT_SHAPE,
-        latent_dim: int = LATENT_DIM,
-        num_classes: int = NUM_CLASSES,
-    ):
-        super().__init__()
-
-        self.encoder = Encoder(input_shape, latent_dim)
-        self.head = nn.Linear(latent_dim, num_classes)
-
-    def forward(self, x: Tensor) -> Tensor:
-        latent = self.encoder(x)
-        return self.head(latent)
-
-
-# ---------------------------------------------------------------------
-# Training and validation helpers
-# ---------------------------------------------------------------------
-
-def calculate_class_weights(train_data: pd.DataFrame) -> Tensor:
-    """Calculate balanced class weights using training data only."""
+def calculate_class_weights(train_data):
 
     counts = (
         train_data["label"]
         .value_counts()
-        .reindex(range(NUM_CLASSES), fill_value=0)
+        .reindex(
+            range(NUM_CLASSES),
+            fill_value=0,
+        )
         .sort_index()
         .to_numpy()
     )
 
     if np.any(counts == 0):
         raise ValueError(
-            f"At least one class is absent from the training split: {counts}"
+            f"At least one class is absent "
+            f"from the training split: {counts}"
         )
 
-    weights = len(train_data) / (NUM_CLASSES * counts.astype(np.float64))
+    weights = len(train_data) / (
+        NUM_CLASSES * counts.astype(np.float64)
+    )
 
     print("\nTraining class counts:", counts)
     print("Class weights:", weights, flush=True)
 
-    return torch.tensor(weights, dtype=torch.float32, device=DEVICE)
+    return torch.tensor(
+        weights,
+        dtype=torch.float32,
+        device=DEVICE,
+    )
 
 
-def run_training_epoch(model, loader, criterion, optimizer):
+# ---------------------------------------------------------------------
+# Training epoch
+# ---------------------------------------------------------------------
+
+def run_training_epoch(
+    model,
+    loader,
+    criterion,
+    optimizer,
+):
+
     model.train()
 
     total_loss = 0.0
@@ -391,8 +386,16 @@ def run_training_epoch(model, loader, criterion, optimizer):
     all_labels = []
 
     for images, labels in loader:
-        images = images.to(DEVICE, non_blocking=True)
-        labels = labels.to(DEVICE, non_blocking=True)
+
+        images = images.to(
+            DEVICE,
+            non_blocking=True,
+        )
+
+        labels = labels.to(
+            DEVICE,
+            non_blocking=True,
+        )
 
         optimizer.zero_grad(set_to_none=True)
 
@@ -402,14 +405,29 @@ def run_training_epoch(model, loader, criterion, optimizer):
         loss.backward()
         optimizer.step()
 
-        total_loss += loss.item() * labels.size(0)
+        total_loss += (
+            loss.item() * labels.size(0)
+        )
 
         predictions = logits.argmax(dim=1)
-        all_predictions.extend(predictions.detach().cpu().numpy())
-        all_labels.extend(labels.detach().cpu().numpy())
 
-    average_loss = total_loss / len(loader.dataset)
-    accuracy = accuracy_score(all_labels, all_predictions)
+        all_predictions.extend(
+            predictions.detach().cpu().numpy()
+        )
+
+        all_labels.extend(
+            labels.detach().cpu().numpy()
+        )
+
+    average_loss = (
+        total_loss / len(loader.dataset)
+    )
+
+    accuracy = accuracy_score(
+        all_labels,
+        all_predictions,
+    )
+
     macro_f1 = f1_score(
         all_labels,
         all_predictions,
@@ -421,8 +439,13 @@ def run_training_epoch(model, loader, criterion, optimizer):
     return average_loss, accuracy, macro_f1
 
 
+# ---------------------------------------------------------------------
+# Evaluation
+# ---------------------------------------------------------------------
+
 @torch.no_grad()
 def evaluate(model, loader, criterion):
+
     model.eval()
 
     total_loss = 0.0
@@ -430,24 +453,48 @@ def evaluate(model, loader, criterion):
     all_labels = []
 
     for images, labels in loader:
-        images = images.to(DEVICE, non_blocking=True)
-        labels = labels.to(DEVICE, non_blocking=True)
+
+        images = images.to(
+            DEVICE,
+            non_blocking=True,
+        )
+
+        labels = labels.to(
+            DEVICE,
+            non_blocking=True,
+        )
 
         logits = model(images)
         loss = criterion(logits, labels)
 
-        total_loss += loss.item() * labels.size(0)
+        total_loss += (
+            loss.item() * labels.size(0)
+        )
 
         predictions = logits.argmax(dim=1)
-        all_predictions.extend(predictions.cpu().numpy())
-        all_labels.extend(labels.cpu().numpy())
 
-    average_loss = total_loss / len(loader.dataset)
-    accuracy = accuracy_score(all_labels, all_predictions)
+        all_predictions.extend(
+            predictions.cpu().numpy()
+        )
+
+        all_labels.extend(
+            labels.cpu().numpy()
+        )
+
+    average_loss = (
+        total_loss / len(loader.dataset)
+    )
+
+    accuracy = accuracy_score(
+        all_labels,
+        all_predictions,
+    )
+
     balanced_accuracy = balanced_accuracy_score(
         all_labels,
         all_predictions,
     )
+
     macro_f1 = f1_score(
         all_labels,
         all_predictions,
@@ -471,30 +518,63 @@ def evaluate(model, loader, criterion):
 # ---------------------------------------------------------------------
 
 def main():
+
     participants = load_participants()
 
-    train_data, train_loader, val_loader, test_loader = (
-        create_data_loaders(participants)
-    )
+    (
+        train_data,
+        train_loader,
+        val_loader,
+        test_loader,
+    ) = create_data_loaders(participants)
 
+    # Classifier imports and uses the shared Encoder
+    # defined in the root models.py.
     model = Classifier(
         input_shape=INPUT_SHAPE,
         latent_dim=LATENT_DIM,
         num_classes=NUM_CLASSES,
     ).to(DEVICE)
 
-    print("\nClassifier initialized.")
-    print("Encoder feature shape:", model.encoder.feature_shape)
+    print("\nShared classifier initialized.")
+
+    print(
+        "Encoder feature shape:",
+        model.encoder.feature_shape,
+    )
+
     print("Latent dimension:", LATENT_DIM)
+
     print(
         "Trainable parameters:",
-        sum(parameter.numel() for parameter in model.parameters()
-            if parameter.requires_grad),
+        sum(
+            parameter.numel()
+            for parameter in model.parameters()
+            if parameter.requires_grad
+        ),
         flush=True,
     )
 
-    class_weights = calculate_class_weights(train_data)
-    criterion = nn.CrossEntropyLoss(weight=class_weights)
+    # Obtain channel information from the actual shared encoder.
+    encoder_channels = [
+        layer.out_channels
+        for layer in model.encoder.features
+        if isinstance(layer, nn.Conv3d)
+    ]
+
+    print(
+        "Encoder channels:",
+        encoder_channels,
+        flush=True,
+    )
+
+    class_weights = calculate_class_weights(
+        train_data
+    )
+
+    criterion = nn.CrossEntropyLoss(
+        weight=class_weights
+    )
 
     optimizer = torch.optim.AdamW(
         model.parameters(),
@@ -505,13 +585,21 @@ def main():
     best_val_macro_f1 = -1.0
     best_val_loss = float("inf")
     best_epoch = 0
+
     epochs_without_improvement = 0
     history = []
 
-    checkpoint_path = OUTPUT_DIR / "best_classifier.pth"
+    checkpoint_path = (
+        OUTPUT_DIR / "best_classifier.pth"
+    )
 
     for epoch in range(EPOCHS):
-        train_loss, train_accuracy, train_macro_f1 = run_training_epoch(
+
+        (
+            train_loss,
+            train_accuracy,
+            train_macro_f1,
+        ) = run_training_epoch(
             model,
             train_loader,
             criterion,
@@ -525,7 +613,11 @@ def main():
             val_macro_f1,
             _,
             _,
-        ) = evaluate(model, val_loader, criterion)
+        ) = evaluate(
+            model,
+            val_loader,
+            criterion,
+        )
 
         history.append(
             {
@@ -535,7 +627,9 @@ def main():
                 "train_macro_f1": train_macro_f1,
                 "val_loss": val_loss,
                 "val_accuracy": val_accuracy,
-                "val_balanced_accuracy": val_balanced_accuracy,
+                "val_balanced_accuracy": (
+                    val_balanced_accuracy
+                ),
                 "val_macro_f1": val_macro_f1,
             }
         )
@@ -547,25 +641,30 @@ def main():
             f"Train Macro-F1: {train_macro_f1:.4f} | "
             f"Val Loss: {val_loss:.4f} | "
             f"Val Acc: {val_accuracy:.4f} | "
-            f"Val Balanced Acc: {val_balanced_accuracy:.4f} | "
+            f"Val Balanced Acc: "
+            f"{val_balanced_accuracy:.4f} | "
             f"Val Macro-F1: {val_macro_f1:.4f}",
             flush=True,
         )
 
-        # Select the checkpoint using validation macro-F1, which gives
-        # each diagnosis class equal importance.
+        # Select best model using validation macro-F1.
         improved = (
             val_macro_f1 > best_val_macro_f1
             or (
-                np.isclose(val_macro_f1, best_val_macro_f1)
+                np.isclose(
+                    val_macro_f1,
+                    best_val_macro_f1,
+                )
                 and val_loss < best_val_loss
             )
         )
 
         if improved:
+
             best_val_macro_f1 = val_macro_f1
             best_val_loss = val_loss
             best_epoch = epoch + 1
+
             epochs_without_improvement = 0
 
             torch.save(
@@ -573,8 +672,9 @@ def main():
                     "model_state_dict": model.state_dict(),
                     "label_map": DIAGNOSIS_MAP,
                     "input_shape": INPUT_SHAPE,
-                    "channels": _CHANNELS,
+                    "channels": encoder_channels,
                     "latent_dim": LATENT_DIM,
+                    "num_classes": NUM_CLASSES,
                     "epoch": best_epoch,
                     "val_macro_f1": best_val_macro_f1,
                     "val_loss": best_val_loss,
@@ -583,29 +683,46 @@ def main():
             )
 
             print(
-                f"Saved best checkpoint at epoch {best_epoch}.",
+                f"Saved best checkpoint at "
+                f"epoch {best_epoch}.",
                 flush=True,
             )
+
         else:
+
             epochs_without_improvement += 1
 
-        if epochs_without_improvement >= EARLY_STOPPING_PATIENCE:
+        if (
+            epochs_without_improvement
+            >= EARLY_STOPPING_PATIENCE
+        ):
+
             print(
-                f"\nEarly stopping after {epoch + 1} epochs. "
+                f"\nEarly stopping after "
+                f"{epoch + 1} epochs. "
                 f"Best epoch: {best_epoch}.",
                 flush=True,
             )
+
             break
 
-    # Save training history for plotting and reporting.
-    history_path = OUTPUT_DIR / "classifier_training_history.csv"
-    pd.DataFrame(history).to_csv(history_path, index=False)
+    # Save training history.
+    history_path = (
+        OUTPUT_DIR / "classifier_training_history.csv"
+    )
+
+    pd.DataFrame(history).to_csv(
+        history_path,
+        index=False,
+    )
 
     if not checkpoint_path.is_file():
-        raise RuntimeError("Training ended without saving a model checkpoint.")
+        raise RuntimeError(
+            "Training ended without saving a checkpoint."
+        )
 
     # -----------------------------------------------------------------
-    # Final test evaluation using the best validation checkpoint
+    # Final test evaluation
     # -----------------------------------------------------------------
 
     checkpoint = torch.load(
@@ -614,7 +731,9 @@ def main():
         weights_only=False,
     )
 
-    model.load_state_dict(checkpoint["model_state_dict"])
+    model.load_state_dict(
+        checkpoint["model_state_dict"]
+    )
 
     (
         test_loss,
@@ -623,7 +742,11 @@ def main():
         test_macro_f1,
         all_labels,
         all_predictions,
-    ) = evaluate(model, test_loader, criterion)
+    ) = evaluate(
+        model,
+        test_loader,
+        criterion,
+    )
 
     report = classification_report(
         all_labels,
@@ -639,11 +762,22 @@ def main():
         labels=list(range(NUM_CLASSES)),
     )
 
-    print("\nBest checkpoint epoch:", checkpoint["epoch"])
+    print(
+        "\nBest checkpoint epoch:",
+        checkpoint["epoch"],
+    )
+
     print(f"Test Loss: {test_loss:.4f}")
     print(f"Test Accuracy: {test_accuracy:.4f}")
-    print(f"Test Balanced Accuracy: {test_balanced_accuracy:.4f}")
-    print(f"Test Macro-F1: {test_macro_f1:.4f}")
+
+    print(
+        f"Test Balanced Accuracy: "
+        f"{test_balanced_accuracy:.4f}"
+    )
+
+    print(
+        f"Test Macro-F1: {test_macro_f1:.4f}"
+    )
 
     print("\nClassification report:")
     print(report)
@@ -651,21 +785,52 @@ def main():
     print("Confusion matrix:")
     print(matrix)
 
-    report_path = OUTPUT_DIR / "classifier_test_report.txt"
-    with open(report_path, "w", encoding="utf-8") as report_file:
-        report_file.write(f"Best checkpoint epoch: {checkpoint['epoch']}\n")
-        report_file.write(f"Test loss: {test_loss:.4f}\n")
-        report_file.write(f"Test accuracy: {test_accuracy:.4f}\n")
+    report_path = (
+        OUTPUT_DIR / "classifier_test_report.txt"
+    )
+
+    with open(
+        report_path,
+        "w",
+        encoding="utf-8",
+    ) as report_file:
+
         report_file.write(
-            f"Test balanced accuracy: {test_balanced_accuracy:.4f}\n"
+            f"Best checkpoint epoch: "
+            f"{checkpoint['epoch']}\n"
         )
-        report_file.write(f"Test macro-F1: {test_macro_f1:.4f}\n\n")
-        report_file.write("Classification report:\n")
+
+        report_file.write(
+            f"Test loss: {test_loss:.4f}\n"
+        )
+
+        report_file.write(
+            f"Test accuracy: {test_accuracy:.4f}\n"
+        )
+
+        report_file.write(
+            f"Test balanced accuracy: "
+            f"{test_balanced_accuracy:.4f}\n"
+        )
+
+        report_file.write(
+            f"Test macro-F1: {test_macro_f1:.4f}\n\n"
+        )
+
+        report_file.write(
+            "Classification report:\n"
+        )
+
         report_file.write(report)
-        report_file.write("\nConfusion matrix:\n")
+
+        report_file.write(
+            "\nConfusion matrix:\n"
+        )
+
         report_file.write(str(matrix))
 
     print("\nTraining complete.", flush=True)
+
     print("Checkpoint:", checkpoint_path)
     print("History:", history_path)
     print("Test report:", report_path)
