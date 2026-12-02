@@ -1,27 +1,29 @@
 #!/bin/bash
-#SBATCH --job-name=train-cnn
+#SBATCH --job-name=cnn-classifier
 #SBATCH --partition=hima
 #SBATCH --constraint=hi
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
-#SBATCH --cpus-per-task=4
+#SBATCH --cpus-per-task=8
 #SBATCH --gres=gpu:1
 #SBATCH --mem=32G
-#SBATCH --time=1-00:00:00
-#SBATCH --output=cnn_%j.out
-#SBATCH --error=cnn_%j.err
+#SBATCH --time=04:00:00
+#SBATCH --output=classifier_%j.out
+#SBATCH --error=classifier_%j.err
 
 set -e
 
-cd ~/ucla_mri
+cd ~/Neuroimaging-ML-project/CNN
+
+module load cuda/12.3
 source ~/envs/nndl_env/bin/activate
 
-export OMP_NUM_THREADS=4
-export OPENBLAS_NUM_THREADS=4
+export OMP_NUM_THREADS=8
+export OPENBLAS_NUM_THREADS=8
 
-echo "Starting CNN training: $(date)"
+echo "Starting encoder-based CNN classifier: $(date)"
 echo "Running on: $(hostname)"
 
 python -u train_cnn.py
 
-echo "CNN training finished: $(date)"
+echo "CNN classifier finished: $(date)"
