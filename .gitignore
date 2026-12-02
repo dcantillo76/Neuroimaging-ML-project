@@ -6,3 +6,16 @@ __pycache__/
 *.nii
 *.nii.gz
 /pretrain-*.log
+
+# CNN data and generated files
+/CNN/data/
+/CNN/processed/
+/CNN/outputs/
+/CNN/logs/
+*.pth
+*.pt
+*.ckpt
+*.nii
+*.nii.gz
+__pycache__/
+*.pyc

@@ -1,0 +1,22 @@
+Best checkpoint epoch: 2
+
+Accuracy: 0.5152
+Macro F1: 0.1700
+Balanced Accuracy: 0.2500
+
+              precision    recall  f1-score   support
+
+     CONTROL       0.52      1.00      0.68        17
+        SCHZ       0.00      0.00      0.00         4
+     BIPOLAR       0.00      0.00      0.00         7
+        ADHD       0.00      0.00      0.00         5
+
+    accuracy                           0.52        33
+   macro avg       0.13      0.25      0.17        33
+weighted avg       0.27      0.52      0.35        33
+
+Confusion Matrix:
+[[17  0  0  0]
+ [ 4  0  0  0]
+ [ 7  0  0  0]
+ [ 5  0  0  0]]
