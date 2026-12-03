@@ -15,5 +15,6 @@ export OMP_NUM_THREADS=4
 export OPENBLAS_NUM_THREADS=4
 echo "Starting preprocessing: $(date)"
 echo "Node: $(hostname)"
-python -u preprocess.py data/ds000030 processed --exclude-ghosting
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+python -u "${script_dir}/../preprocess_t1.py" data/ds000030 processed --exclude-ghosting
 echo "Finished: $(date)"
