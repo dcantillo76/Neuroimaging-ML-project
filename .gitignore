@@ -1,5 +1,10 @@
-/aomic-id1000-t1/
-/preprocessed/
+/data/
+.DS_Store
+.ipynb_checkpoints/
+.pytest_cache/
+classifier_*.out
+classifier_*.err
+preprocess-*.log
 /runs/
 /.idea/
 __pycache__/
@@ -15,7 +20,4 @@ __pycache__/
 *.pth
 *.pt
 *.ckpt
-*.nii
-*.nii.gz
-__pycache__/
 *.pyc

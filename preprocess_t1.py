@@ -2,9 +2,9 @@
 
 Examples (use separate output directories for each dataset)::
 
-    python preprocess_t1.py data/ds000030 processed/ucla --exclude-ghosting
-    python preprocess_t1.py data/aomic processed/aomic --dataset aomic
-    python preprocess_t1.py data/aomic processed/aomic --dry-run
+    python preprocess_t1.py data/raw/ucla-la5c-t1 data/preprocessed/ucla --exclude-ghosting
+    python preprocess_t1.py data/raw/aomic-id1000-t1 data/preprocessed/aomic --dataset aomic
+    python preprocess_t1.py data/raw/aomic-id1000-t1 data/preprocessed/aomic --dry-run
 
 One scan per participant is required. Use --session and/or --run to resolve
 repeated acquisitions explicitly. Outputs use sub-ID/t1.nii.gz, compatible with

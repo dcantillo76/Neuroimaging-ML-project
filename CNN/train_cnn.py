@@ -46,8 +46,8 @@ from models import Encoder, Classifier
 # ---------------------------------------------------------------------
 
 PROJECT_DIR = Path.home() / "ucla_mri"
-DATA_DIR = PROJECT_DIR / "data" / "ds000030"
-PROCESSED_DIR = PROJECT_DIR / "processed"
+DATA_DIR = PROJECT_ROOT / "data/raw/ucla-la5c-t1"
+PROCESSED_DIR = PROJECT_ROOT / "data/preprocessed/ucla"
 OUTPUT_DIR = PROJECT_DIR / "outputs"
 
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
