@@ -9,5 +9,5 @@
 set -euo pipefail
 cd "${SLURM_SUBMIT_DIR:?}"
 # Submit from the project root with your CUDA-enabled Python environment active.
-python -u pretrain.py --data "${DATA_DIR:-data/preprocessed/aomic}" \
+python -u pretrain.py --data "${DATA_DIR:-data/preprocessed/v1/aomic}" \
     --output "${RUN_DIR:-runs/aomic-ae}" "$@"

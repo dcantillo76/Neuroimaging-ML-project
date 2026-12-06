@@ -22,7 +22,7 @@ from sklearn.metrics import classification_report, confusion_matrix
 
 PROJECT_DIR = Path.home() / "ucla_mri"
 DATA_DIR = Path(__file__).resolve().parents[1] / "data/raw/ucla-la5c-t1"
-PROCESSED_DIR = Path(__file__).resolve().parents[1] / "data/preprocessed/ucla"
+PROCESSED_DIR = Path(__file__).resolve().parents[1] / "data/preprocessed/v1/ucla"
 OUTPUT_DIR = PROJECT_DIR / "outputs"
 
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)

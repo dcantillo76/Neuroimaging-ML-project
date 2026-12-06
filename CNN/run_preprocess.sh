@@ -16,8 +16,8 @@ export OPENBLAS_NUM_THREADS=4
 echo "Starting preprocessing: $(date)"
 echo "Node: $(hostname)"
 case "${1:-ucla}" in
-    ucla) python -u preprocess_t1.py data/raw/ucla-la5c-t1 data/preprocessed/ucla --exclude-ghosting ;;
-    hcp)  python -u preprocess_t1.py data/raw/hcp-s1200-t1 data/preprocessed/hcp --dataset hcp-s1200 ;;
+    ucla) python -u preprocess_t1.py data/raw/ucla-la5c-t1 data/preprocessed/v1/ucla --exclude-ghosting ;;
+    hcp)  python -u preprocess_t1.py data/raw/hcp-s1200-t1 data/preprocessed/v1/hcp --dataset hcp-s1200 ;;
     *) echo "Usage: sbatch CNN/run_preprocess.sh [ucla|hcp]" >&2; exit 2 ;;
 esac
 echo "Finished: $(date)"
